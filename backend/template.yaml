@@ -1,0 +1,272 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: >
+  geyser-and-grid
+  AWS SAM backend for hostel geyser & high-wattage appliance slot scheduling.
+
+Parameters:
+  CorsAllowOrigins:
+    Type: CommaDelimitedList
+    Default: "http://localhost:3000"
+    Description: Comma-separated origins allowed by API Gateway CORS
+
+Globals:
+  Function:
+    Runtime: nodejs22.x
+    Architectures:
+      - x86_64
+    Timeout: 10
+    MemorySize: 256
+    Environment:
+      Variables:
+        TABLE_NAME: !Ref GeyserGridTable
+        APP_TIMEZONE: Asia/Kolkata
+
+Resources:
+  GeyserGridTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: GeyserGridTable
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: PK
+          AttributeType: S
+        - AttributeName: SK
+          AttributeType: S
+      KeySchema:
+        - AttributeName: PK
+          KeyType: HASH
+        - AttributeName: SK
+          KeyType: RANGE
+
+  GeyserGridApi:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      CorsConfiguration:
+        AllowOrigins: !Ref CorsAllowOrigins
+        AllowHeaders:
+          - Content-Type
+          - Authorization
+        AllowMethods:
+          - GET
+          - POST
+          - PUT
+          - PATCH
+          - OPTIONS
+
+  SlotAlertsTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      DisplayName: GeyserGrid Slot Alerts
+
+  SlotSchedulerRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: scheduler.amazonaws.com
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+      Policies:
+        - PolicyName: PublishSlotAlerts
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: sns:Publish
+                Resource: !Ref SlotAlertsTopic
+
+  WingFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: .
+      Handler: src/handlers/wing.handler
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action:
+                - dynamodb:GetItem
+                - dynamodb:PutItem
+                - dynamodb:UpdateItem
+                - dynamodb:Query
+              Resource: !GetAtt GeyserGridTable.Arn
+      Events:
+        GetWing:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref GeyserGridApi
+            Path: /wing/{wingId}
+            Method: GET
+        PutWardenConfig:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref GeyserGridApi
+            Path: /warden/config
+            Method: PUT
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties:
+        Minify: true
+        Target: es2022
+        Sourcemap: true
+        EntryPoints:
+          - src/handlers/wing.ts
+
+  GridOpsFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: .
+      Handler: src/handlers/gridOps.handler
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action:
+                - dynamodb:GetItem
+                - dynamodb:PutItem
+                - dynamodb:UpdateItem
+                - dynamodb:DeleteItem
+                - dynamodb:BatchWriteItem
+                - dynamodb:Scan
+              Resource: !GetAtt GeyserGridTable.Arn
+      Events:
+        GetWings:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref GeyserGridApi
+            Path: /wings
+            Method: GET
+        GetBookings:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref GeyserGridApi
+            Path: /bookings
+            Method: GET
+        PatchBooking:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref GeyserGridApi
+            Path: /bookings/{bookingId}
+            Method: PATCH
+        GetWaitlist:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref GeyserGridApi
+            Path: /waitlist
+            Method: GET
+        PostWaitlist:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref GeyserGridApi
+            Path: /waitlist
+            Method: POST
+        PostReset:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref GeyserGridApi
+            Path: /reset
+            Method: POST
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties:
+        Minify: true
+        Target: es2022
+        Sourcemap: true
+        EntryPoints:
+          - src/handlers/gridOps.ts
+
+  BookSlotFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: .
+      Handler: src/handlers/bookSlot.handler
+      Environment:
+        Variables:
+          SCHEDULER_TARGET_ARN: !Ref SlotAlertsTopic
+          SCHEDULER_ROLE_ARN: !GetAtt SlotSchedulerRole.Arn
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action:
+                - dynamodb:GetItem
+                - dynamodb:PutItem
+                - dynamodb:UpdateItem
+                - dynamodb:DeleteItem
+                - dynamodb:Query
+              Resource: !GetAtt GeyserGridTable.Arn
+            - Effect: Allow
+              Action:
+                - scheduler:CreateSchedule
+                - scheduler:DeleteSchedule
+              Resource: !Sub 'arn:${AWS::Partition}:scheduler:${AWS::Region}:${AWS::AccountId}:schedule/default/booking-*'
+            - Effect: Allow
+              Action: iam:PassRole
+              Resource: !GetAtt SlotSchedulerRole.Arn
+              Condition:
+                StringEquals:
+                  iam:PassedToService: scheduler.amazonaws.com
+      Events:
+        BookSlot:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref GeyserGridApi
+            Path: /book
+            Method: POST
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties:
+        Minify: true
+        Target: es2022
+        Sourcemap: true
+        EntryPoints:
+          - src/handlers/bookSlot.ts
+
+  SkipSlotFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: .
+      Handler: src/handlers/skipSlot.handler
+      Environment:
+        Variables:
+          SLOT_ALERTS_TOPIC_ARN: !Ref SlotAlertsTopic
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action:
+                - dynamodb:GetItem
+                - dynamodb:UpdateItem
+                - dynamodb:Query
+              Resource: !GetAtt GeyserGridTable.Arn
+            - Effect: Allow
+              Action: sns:Publish
+              Resource: !Ref SlotAlertsTopic
+      Events:
+        SkipSlot:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref GeyserGridApi
+            Path: /skip
+            Method: POST
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties:
+        Minify: true
+        Target: es2022
+        Sourcemap: true
+        EntryPoints:
+          - src/handlers/skipSlot.ts
+
+Outputs:
+  ApiInvokeUrl:
+    Description: HTTP API Gateway invoke URL for geyser-and-grid
+    Value: !Sub 'https://${GeyserGridApi}.execute-api.${AWS::Region}.amazonaws.com'
+  GeyserGridTableName:
+    Description: Single-table DynamoDB table name
+    Value: !Ref GeyserGridTable
+  SlotAlertsTopicArn:
+    Description: SNS topic ARN for slot alerts
+    Value: !Ref SlotAlertsTopic

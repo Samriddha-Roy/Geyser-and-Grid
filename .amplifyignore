@@ -1,0 +1,7 @@
+backend/.aws-sam/
+backend/node_modules/
+backend/dist/
+backend/tests/
+backend/src/handlers/
+backend/src/lib/
+.env.local
