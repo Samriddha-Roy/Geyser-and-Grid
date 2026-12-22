@@ -2,6 +2,11 @@
 
 Hostel geyser and high-wattage appliance slot scheduler with wing-level electrical load caps, atomic DynamoDB capacity enforcement, EventBridge Scheduler lifecycle jobs, and SNS waitlist alerts.
 
+## Live Deployment
+
+- **Student View**: https://geyser-and-grid.amplify.app
+- **Warden Console**: https://geyser-and-grid.amplify.app/warden
+
 ## Architecture
 
 The project pairs a Next.js 16 frontend (`src/`, `types/`) with an AWS SAM backend (`backend/`) in `ap-south-1` (`Asia/Kolkata`).
@@ -100,5 +105,5 @@ Then update `CorsAllowOrigins` in the SAM stack with your Amplify URLs:
 ```bash
 cd backend
 sam deploy --profile geyser-prod --no-confirm-changeset \
-  --parameter-overrides "CorsAllowOrigins=http://localhost:3000,https://<preview-url>,https://<production-url>"
+  --parameter-overrides "CorsAllowOrigins=http://localhost:3000,https://<preview-url>,https://geyser-and-grid.amplify.app"
 ```
